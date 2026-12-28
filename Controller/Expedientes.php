@@ -51,12 +51,8 @@ class Expedientes extends Controllers
 
         $expediente = null;
         if ($id_expediente > 0) {
-            if (intval($_SESSION['id_rol'] ?? 0) === 1) {
-                $res = $this->model->editExpediente($id_expediente);
-                $expediente = isset($res[0]) ? $res[0] : ($res ?: null);
-            } else {
-                $expediente = $this->model->obtenerExpedienteGestionable($id_expediente, intval($_SESSION['id_grupo'] ?? 0));
-            }
+            // Todos los roles, incluido el 1, solo gestionan documentos de tipos de su grupo
+            $expediente = $this->model->obtenerExpedienteGestionable($id_expediente, intval($_SESSION['id_grupo'] ?? 0));
         }
 
         if (empty($expediente)) {
@@ -471,24 +467,28 @@ class Expedientes extends Controllers
         return preg_match($permitida, $volver) ? $volver : $porDefecto;
     }
 
-    // Método auxiliar privado para validar la seguridad del archivo
+
+    // Devuelve la ruta del PDF solo si el grupo del usuario tiene permiso sobre ese tipo de documento.
+    // Aplica a todos los roles (fase B: sin excepción para el rol 1).
     private function getRutaSegura(int $id_expediente)
     {
-        $expedienteData = $this->model->obtenerRutaExpediente($id_expediente);
+        $id_grupo = intval($_SESSION['id_grupo'] ?? 0);
+        if ($id_expediente <= 0 || $id_grupo <= 0) {
+            return false;
+        }
 
+        // Mismo resultado si no existe o si no hay permiso: no se revela si el id existe
+        if (!$this->model->obtenerReferenciaExpediente($id_expediente, $id_grupo)) {
+            $this->registrarAccesoDenegado("Acceso denegado al expediente id={$id_expediente}");
+            return false;
+        }
+
+        $expedienteData = $this->model->obtenerRutaExpediente($id_expediente);
         if (!$expedienteData || empty($expedienteData['ruta_original'])) {
             return false;
         }
 
-        $ruta_absoluta = realpath(RUTA_BASE . $expedienteData['ruta_original']);
-        $ruta_base_segura = realpath(RUTA_BASE);
-
-        // Validación: El archivo debe existir y estar dentro de RUTA_BASE
-        if ($ruta_absoluta === false || strpos($ruta_absoluta, $ruta_base_segura) !== 0 || !file_exists($ruta_absoluta)) {
-            return false;
-        }
-
-        return $ruta_absoluta;
+        return $this->rutaDentroDeStorage((string) $expedienteData['ruta_original']) ?? false;
     }
 
     public function ver_expediente()
@@ -586,7 +586,7 @@ class Expedientes extends Controllers
         exit;
     }
 
-    public function getApiToken()
+    private function getApiToken()
     {
         $credentials = $this->model->getApiCredentials('API de Firma Digital');
 
@@ -614,7 +614,7 @@ class Expedientes extends Controllers
     }
 
     // Método para firmar el archivo usando un webhook
-    public function signFileWithWebhook($idExpediente, $fileToSign, $usernameCert, $passwordCert, $pinCert)
+    private function signFileWithWebhook($idExpediente, $fileToSign, $usernameCert, $passwordCert, $pinCert)
     {
         $token = $this->getApiToken();
         $webhookUrl = "http://181.94.210.128/webhooks/webhook.php"; // URL del webhook accesible

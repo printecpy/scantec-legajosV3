@@ -57,9 +57,7 @@ class Dashboard extends Controllers
         $esAdministradorDashboard = ($idRol === 1);
         $esAdministradorSinRestriccionPropios = in_array($idRol, [1, 2], true);
         $puedeVerOtrosUsuarios = $esAdministradorSinRestriccionPropios || $segModel->puedeVerLegajosOtrosUsuarios($idRol);
-        $tiposPermitidos = $esAdministradorDashboard
-            ? []
-            : ($segModel->obtenerTiposLegajoPermitidosPorRol($idRol, $tiposDisponibles) ?: [-1]);
+        $tiposPermitidos = $segModel->obtenerTiposLegajoPermitidosPorRol($idRol, $tiposDisponibles) ?: [-1];
         $cardsPermitidas = $esAdministradorDashboard
             ? array_fill_keys(array_keys(SeguridadLegajosModel::getDashboardCardsDisponibles()), 1)
             : $segModel->selectDashboardCardsPorRol($idRol);

@@ -43,3 +43,6 @@ rename_da.php
 BD/
 logs/
 tools/reportes/
+
+# Licencias por cliente
+*.lic

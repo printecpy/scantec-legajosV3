@@ -66,7 +66,7 @@ class UsuariosModel extends Mysql
     public function asegurarEstructuraSinAcceso(): void
     {
         try {
-            $marca = $this->select_all("SELECT valor FROM funcionalidades_parametros WHERE clave = 'migracion_sin_acceso_v1' LIMIT 1");
+            $marca = $this->select_all("SELECT valor FROM funcionalidades_parametros WHERE clave = 'migracion_sin_acceso_v2' LIMIT 1");
             if (!empty($marca)) {
                 return;
             }
@@ -93,14 +93,16 @@ class UsuariosModel extends Mysql
                 return;   // no se marca la migración: se reintenta en el próximo login
             }
 
-            // El grupo de sistema nunca tiene tipos de documento
-            $this->update("DELETE FROM permisos_documentos WHERE id_grupo = ?", [$idGrupo]);
-
             // Rol 1: administrativo, sin acceso a contenido
             $this->update("UPDATE usuarios SET id_grupo = ?, id_departamento = ? WHERE id_rol = 1", [$idGrupo, $idDepto]);
             $this->update("UPDATE roles SET id_departamento = ? WHERE id_rol = 1", [$idDepto]);
 
-            $this->insert("INSERT INTO funcionalidades_parametros (clave, valor) VALUES ('migracion_sin_acceso_v1', NOW())", []);
+            // Rol 1: sin tipos de legajo asignados (solo si la tabla existe en esta instalación)
+            if (!empty($this->select_all("SHOW TABLES LIKE 'permisos_legajos_tipos'"))) {
+                $this->update("DELETE FROM permisos_legajos_tipos WHERE id_rol = 1", []);
+            }
+
+            $this->insert("INSERT INTO funcionalidades_parametros (clave, valor) VALUES ('migracion_sin_acceso_v2', NOW())", []);
         } catch (\Throwable $e) {
             error_log('No se pudo aplicar la migración de grupo y departamento sin acceso: ' . $e->getMessage());
         }

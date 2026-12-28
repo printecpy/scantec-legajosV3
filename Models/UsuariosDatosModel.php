@@ -49,6 +49,28 @@ class UsuariosDatosModel extends MysqlUsuarios
         ];
     }
 
+    // Consulta a la base externa sin tirar abajo la pantalla: si falla, registra y devuelve vacío.
+    private function consultaSegura(string $sql, array $params = []): array
+    {
+        try {
+            return $this->normalizarPrimeraFila($this->select($sql, $params));
+        } catch (\Throwable $e) {
+            error_log('Base externa de personas no disponible: ' . $e->getMessage());
+            return [];
+        }
+    }
+
+    // Igual que consultaSegura(), pero para búsquedas que devuelven varias filas.
+    private function consultaSeguraVarias(string $sql, array $params = []): array
+    {
+        try {
+            return array_map([$this, 'normalizarFila'], $this->select_all($sql, $params));
+        } catch (\Throwable $e) {
+            error_log('Base externa de personas no disponible: ' . $e->getMessage());
+            return [];
+        }
+    }
+
     private function sanitizarIdentificador(string $valor, string $fallback): string
     {
         $valor = preg_replace('/[^A-Za-z0-9_]/', '', trim($valor));
@@ -146,30 +168,30 @@ class UsuariosDatosModel extends MysqlUsuarios
      * @return array{0: string, 1: int} [condicionSQL, cantidadDePlaceholders]
      */
     private function whereBusquedaTermino(): array
-{
-    $condiciones = [];
+    {
+        $condiciones = [];
 
-    $campoCi = $this->campo('ci');
-    $campoNroSocio = $this->campo('nro_socio');
-    $campoNombreCompleto = $this->campo('nombre_completo');
-    $campoApellido = $this->campo('apellido');
-    $campoNombre = $this->campo('nombre');
+        $campoCi = $this->campo('ci');
+        $campoNroSocio = $this->campo('nro_socio');
+        $campoNombreCompleto = $this->campo('nombre_completo');
+        $campoApellido = $this->campo('apellido');
+        $campoNombre = $this->campo('nombre');
 
-    // Se agregan TODAS las columnas configuradas, sin importar el orden de prioridad
-    // que se usa para el nombre_completo mostrado. Evita "columnas tapadas" cuando
-    // el mapeo de un cliente es cruzado (ej: 'nombre' apunta a una columna de CI).
-    foreach ([$campoCi, $campoNroSocio, $campoNombreCompleto, $campoApellido, $campoNombre] as $columna) {
-        if ($columna !== '') {
-            $condiciones[] = $this->escaparIdentificador($columna) . ' LIKE ?';
+        // Se agregan TODAS las columnas configuradas, sin importar el orden de prioridad
+        // que se usa para el nombre_completo mostrado. Evita "columnas tapadas" cuando
+        // el mapeo de un cliente es cruzado (ej: 'nombre' apunta a una columna de CI).
+        foreach ([$campoCi, $campoNroSocio, $campoNombreCompleto, $campoApellido, $campoNombre] as $columna) {
+            if ($columna !== '') {
+                $condiciones[] = $this->escaparIdentificador($columna) . ' LIKE ?';
+            }
         }
+
+        // Evitar duplicar la misma columna física dos veces en el WHERE
+        // (ej: si 'ci' y 'nro_socio' apuntan a la misma columna real)
+        $condiciones = array_values(array_unique($condiciones));
+
+        return [implode(' OR ', $condiciones), count($condiciones)];
     }
-
-    // Evitar duplicar la misma columna física dos veces en el WHERE
-    // (ej: si 'ci' y 'nro_socio' apuntan a la misma columna real)
-    $condiciones = array_values(array_unique($condiciones));
-
-    return [implode(' OR ', $condiciones), count($condiciones)];
-}
 
     private function normalizarFila(array $fila): array
     {
@@ -196,7 +218,7 @@ class UsuariosDatosModel extends MysqlUsuarios
     {
         $ciCol = $this->escaparIdentificador($this->campo('ci'));
         $sql = $this->sqlBaseSelect() . " WHERE {$ciCol} = ?";
-        return $this->normalizarPrimeraFila($this->select($sql, [$nroCedula]));
+        return $this->consultaSegura($sql, [$nroCedula]);
     }
 
     public function buscarPorSolicitud(string $nroSolicitud): array
@@ -207,7 +229,7 @@ class UsuariosDatosModel extends MysqlUsuarios
 
         $solicitudCol = $this->escaparIdentificador($this->campo('solicitud'));
         $sql = $this->sqlBaseSelect() . " WHERE {$solicitudCol} = ?";
-        return $this->normalizarPrimeraFila($this->select($sql, [$nroSolicitud]));
+        return $this->consultaSegura($sql, [$nroSolicitud]);
     }
 
     public function buscarPorNombre(string $nombre): array
@@ -225,7 +247,7 @@ class UsuariosDatosModel extends MysqlUsuarios
         $terminoLike = "%{$nombre}%";
         $params = array_fill(0, $cantidadPlaceholders, $terminoLike);
 
-        return array_map([$this, 'normalizarFila'], $this->select_all($sql, $params));
+        return $this->consultaSeguraVarias($sql, $params);
     }
 
     public function buscarPaginado(string $termino, int $offset, int $limite): array
@@ -236,7 +258,7 @@ class UsuariosDatosModel extends MysqlUsuarios
 
         if ($termino === '') {
             $sql = $this->sqlBaseSelect() . " ORDER BY nombre_completo " . $this->sqlLimitOffset($limite, $offset);
-            return array_map([$this, 'normalizarFila'], $this->select_all($sql));
+            return $this->consultaSeguraVarias($sql);
         }
 
         [$condicionWhere, $cantidadPlaceholders] = $this->whereBusquedaTermino();
@@ -245,26 +267,26 @@ class UsuariosDatosModel extends MysqlUsuarios
         }
 
         $sql = $this->sqlBaseSelect() . "
-                WHERE ({$condicionWhere})
-                ORDER BY nombre_completo
-                " . $this->sqlLimitOffset($limite, $offset);
+            WHERE ({$condicionWhere})
+            ORDER BY nombre_completo
+            " . $this->sqlLimitOffset($limite, $offset);
 
         $terminoLike = "%{$termino}%";
         $params = array_fill(0, $cantidadPlaceholders, $terminoLike);
 
-        return array_map([$this, 'normalizarFila'], $this->select_all($sql, $params));
+        return $this->consultaSeguraVarias($sql, $params);
     }
 
     public function obtenerTodos(): array
     {
         $sql = $this->sqlBaseSelect() . " ORDER BY nombre_completo";
-        return array_map([$this, 'normalizarFila'], $this->select_all($sql));
+        return $this->consultaSeguraVarias($sql);
     }
 
     public function obtenerPorId(int $id): array
     {
         $idCol = $this->escaparIdentificador($this->campo('id'));
         $sql = $this->sqlBaseSelect() . " WHERE {$idCol} = ?";
-        return $this->normalizarPrimeraFila($this->select($sql, [$id]));
+        return $this->consultaSegura($sql, [$id]);
     }
 }

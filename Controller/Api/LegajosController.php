@@ -139,28 +139,23 @@ class LegajosController extends ApiController
                 $this->sendErrorResponse(404, 'Legajo no encontrado.');
             }
 
-            // 2. AUTORIZACIÓN por tipo de legajo permitido para el rol (salvo admin)
-            if ($idRol !== 1) {
-                $tiposPermitidos = $this->obtenerTiposLegajoPermitidos($idRol);
-                if (
-                    $this->rolTieneFiltroTipos($idRol)
-                    && !in_array(intval($legajo['id_tipo_legajo'] ?? 0), $tiposPermitidos, true)
-                ) {
-                    $this->sendErrorResponse(403, 'No tienes permiso para acceder a este tipo de legajo.');
-                }
-                // Si el rol solo ve legajos propios, validar propiedad
-                if (
-                    $this->usuarioSoloVePropios($idRol)
-                    && !$this->model->usuarioEsPropietarioLegajo($idLegajo, $idUsuario)
-                ) {
-                    $this->sendErrorResponse(403, 'Solo puedes acceder a legajos creados por tu propio usuario.');
-                }
+            // 2. AUTORIZACIÓN: tipo de legajo permitido para el rol, sin excepciones por rol.
+            //    "No existe" y "sin permiso" responden igual, para no revelar qué id existen.
+            $tiposPermitidos = $this->obtenerTiposLegajoPermitidos($idRol);
+            if (!in_array(intval($legajo['id_tipo_legajo'] ?? 0), $tiposPermitidos, true)) {
+                $this->sendErrorResponse(404, 'Legajo no encontrado.');
+                return;
+            }
+            if ($this->usuarioSoloVePropios($idRol) && !$this->model->usuarioEsPropietarioLegajo($idLegajo, $idUsuario)) {
+                $this->sendErrorResponse(404, 'Legajo no encontrado.');
+                return;
             }
 
             // 3. Resolver la ruta del PDF final DESDE LA BD (no del cliente)
             $registroPdf = $this->model->selectRegistroPdfFinalLegajo($idLegajo);
             if (empty($registroPdf['ruta_creacion']) || empty($registroPdf['nombre_archivo'])) {
                 $this->sendErrorResponse(404, 'El legajo no tiene un PDF final generado.');
+                return;
             }
 
             $rutaRelativa = trim((string) $registroPdf['ruta_creacion'], '/\\')
@@ -177,6 +172,7 @@ class LegajosController extends ApiController
                 || !is_file($rutaArchivoReal)
             ) {
                 $this->sendErrorResponse(404, 'El PDF del legajo no existe en el servidor.');
+                return;
             }
 
             // 5. Logging
@@ -200,19 +196,21 @@ class LegajosController extends ApiController
             exit;
         } catch (\Exception $e) {
             $this->sendErrorResponse(500, 'Error interno al servir el PDF del legajo: ' . $e->getMessage());
+            return;
         }
     }
 
     public function verDocumentoIndividual()
     {
         try {
-            $userData = $this->checkApiAccess(); 
+            $userData = $this->checkApiAccess();
 
             if (
                 !isset($_GET['id_legajo'], $_GET['id_requisito'])
                 || empty($_GET['id_legajo']) || empty($_GET['id_requisito'])
             ) {
                 $this->sendErrorResponse(400, 'Parámetros "id_legajo" e "id_requisito" son obligatorios.');
+                return;
             }
 
             $idLegajo = intval($_GET['id_legajo']);
@@ -221,31 +219,38 @@ class LegajosController extends ApiController
             $registro = $this->model->getDocumentoChecklistApiPorId($idLegajo, $idRequisito);
             if (empty($registro)) {
                 $this->sendErrorResponse(404, 'Documento no encontrado o sin versión vigente para el legajo indicado.');
+                return;
             }
 
-            // Autorización por tipo de legajo
-            $tiposPermitidos = $this->obtenerTiposLegajoPermitidos($userData['roles'][0] ?? 0);
-            if (!empty($tiposPermitidos) && !in_array(intval($registro['id_tipo_legajo']), $tiposPermitidos)) {
-                $this->sendErrorResponse(403, 'No tienes permiso para acceder a documentos de este tipo de legajo.');
+            // Autorización por tipo de legajo y por propietario.
+            // "No existe" y "sin permiso" responden igual, para no revelar qué id existen.
+            $idRol = intval($userData['roles'][0] ?? 0);
+            $idUsuario = intval($userData['id'] ?? 0);
+
+            $tiposPermitidos = $this->obtenerTiposLegajoPermitidos($idRol);
+            if (!in_array(intval($registro['id_tipo_legajo'] ?? 0), $tiposPermitidos, true)) {
+                $this->sendErrorResponse(404, 'Documento no encontrado o sin versión vigente para el legajo indicado.');
+                return;
             }
 
-            // Autorización por propietario
-            if ($this->usuarioSoloVePropios($userData['roles'][0] ?? 0)) {
-                $esPropietario = intval($registro['id_usuario']) === intval($userData['id'])
-                    || intval($registro['id_usuario_armado']) === intval($userData['id']);
+            if ($this->usuarioSoloVePropios($idRol)) {
+                $esPropietario = intval($registro['id_usuario'] ?? 0) === $idUsuario
+                    || intval($registro['id_usuario_armado'] ?? 0) === $idUsuario;
                 if (!$esPropietario) {
-                    $this->sendErrorResponse(403, 'No tienes permiso para acceder a este documento.');
+                    $this->sendErrorResponse(404, 'Documento no encontrado o sin versión vigente para el legajo indicado.');
+                    return;
                 }
             }
-
             // Estado del requisito — no tiene sentido servir un archivo si nunca se cargó
             if ($registro['estado'] === 'pendiente' || empty($registro['ruta_archivo'])) {
                 $this->sendErrorResponse(404, 'El requisito no tiene un archivo cargado.');
+                return;
             }
 
             $rutaRelativa = trim((string) $registro['ruta_archivo']);
             if (trim($rutaRelativa, DIRECTORY_SEPARATOR) === '') {
                 $this->sendErrorResponse(404, 'El requisito no tiene un archivo asociado.');
+                return;
             }
 
             // 4) Path traversal — idéntico patrón a Expedientes::verDocumento
@@ -259,6 +264,7 @@ class LegajosController extends ApiController
                 || strpos($rutaArchivoReal, $rutaBaseReal) !== 0 || !is_file($rutaArchivoReal)
             ) {
                 $this->sendErrorResponse(404, 'El documento no existe en el servidor.');
+                return;
             }
 
             // 5) Log de auditoría (mismo patrón dual archivo+BD)
@@ -286,6 +292,7 @@ class LegajosController extends ApiController
 
         } catch (\Exception $e) {
             $this->sendErrorResponse(500, 'Error interno: ' . $e->getMessage());
+            return;
         }
     }
 
@@ -294,9 +301,6 @@ class LegajosController extends ApiController
     // ==========================================================
     private function obtenerTiposLegajoPermitidos(int $idRol): array
     {
-        if ($idRol === 1) {
-            return [];
-        }
         try {
             if (!class_exists('SeguridadLegajosModel')) {
                 require_once 'Models/SeguridadLegajosModel.php';
@@ -310,9 +314,9 @@ class LegajosController extends ApiController
         }
     }
 
-    private function rolTieneFiltroTipos(int $idRol): bool
+    private function rolTieneFiltroTipos(): bool
     {
-        return $idRol > 2;
+        return true;
     }
 
     private function usuarioSoloVePropios(int $idRol): bool

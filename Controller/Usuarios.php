@@ -869,6 +869,8 @@ class Usuarios extends Controllers
         // Migraciones únicas: si ya se aplicaron, salen enseguida
         $this->model->asegurarJerarquiaRolesScantec();
         $this->model->asegurarEstructuraSinAcceso();
+        require_once 'Models/SeguridadLegajosModel.php';
+        (new SeguridadLegajosModel())->asegurarTiposLegajoRol2Explicitos();
         if (session_status() === PHP_SESSION_NONE)
             session_start();
         if (class_exists('LicenseLoader')) {

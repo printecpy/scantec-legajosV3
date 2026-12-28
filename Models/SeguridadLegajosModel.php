@@ -232,7 +232,7 @@ class SeguridadLegajosModel extends Mysql
             'dashboard_card_exp_logs_umango' => ['etiqueta' => 'Logs del encaminador (Umango)', 'icono' => 'fas fa-history', 'grupo' => 'Expedientes'],
         ];
     }
-    
+
     /**
      * Obtiene los presets de permisos para nuevos roles.
      */
@@ -803,12 +803,8 @@ class SeguridadLegajosModel extends Mysql
             return intval($tipo['id_tipo_legajo'] ?? 0);
         }, $tiposLegajo)));
 
-        if ($id_rol === 1) {
-            return $idsDisponibles;
-        }
-
         if (!$this->existeTabla('permisos_legajos_tipos')) {
-            return $idsDisponibles;
+            return [];   // sin tabla de permisos no hay tipos habilitados (falla cerrado)
         }
 
         $sql = "SELECT id_tipo_legajo, permitido
@@ -832,6 +828,28 @@ class SeguridadLegajosModel extends Mysql
         }
 
         return array_values(array_unique(array_filter($permitidos)));
+    }
+
+    /**
+     * Migración única (fase B): el rol 2 veía todos los tipos de legajo sin filtro.
+     * Se le asignan explícitamente todos los tipos existentes para que nada cambie al activar el filtro.
+     */
+    public function asegurarTiposLegajoRol2Explicitos(): void
+    {
+        try {
+            $marca = $this->select_all("SELECT valor FROM funcionalidades_parametros WHERE clave = 'migracion_tipos_rol2_v1' LIMIT 1");
+            if (!empty($marca) || !$this->existeTabla('permisos_legajos_tipos') || !$this->existeTabla('cfg_tipo_legajo')) {
+                return;
+            }
+            $this->insert(
+                "INSERT IGNORE INTO permisos_legajos_tipos (id_rol, id_tipo_legajo, permitido)
+             SELECT 2, id_tipo_legajo, 1 FROM cfg_tipo_legajo",
+                []
+            );
+            $this->insert("INSERT INTO funcionalidades_parametros (clave, valor) VALUES ('migracion_tipos_rol2_v1', NOW())", []);
+        } catch (\Throwable $e) {
+            error_log('Migración de tipos de legajo del rol 2: ' . $e->getMessage());
+        }
     }
 
     public function guardarTiposLegajoVisiblesPorRol(int $id_rol, array $tiposSeleccionados, array $tiposDisponibles): bool

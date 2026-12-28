@@ -413,4 +413,16 @@ class Controllers
         }
     }
 
+    // Deja constancia de un acceso rechazado en Auditoría → Fallos de sesión.
+// Nunca interrumpe la respuesta al usuario si el registro falla.
+    protected function registrarAccesoDenegado(string $motivo): void
+    {
+        try {
+            require_once 'Models/UsuariosModel.php';
+            (new UsuariosModel())->bloquearPC_IP((string) ($_SESSION['usuario'] ?? 'desconocido'), $motivo);
+        } catch (\Throwable $e) {
+            error_log('No se pudo registrar el acceso denegado: ' . $e->getMessage());
+        }
+    }
+
 }

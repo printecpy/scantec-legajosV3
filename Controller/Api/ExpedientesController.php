@@ -29,23 +29,18 @@ class ExpedientesController extends ApiController
             // ROL REQUERIDO: [1] root, [2] Admin, [3] Usuario
             $userData = $this->checkApiAccess();
 
-            $id_grupo_jwt = $userData['id_grupo'];
-            $usuarioRoles = $userData['roles'];
+            $id_grupo_jwt = $userData['id_grupo'] ?? 0;
 
             // 1. Obtener parámetros de filtrado (simulando tu $_GET)
             $indice_01 = trim((string) ($_GET['indice_01'] ?? ''));
             $nombre_tipoDoc = trim((string) ($_GET['nombre_tipoDoc'] ?? ''));
             $termino = trim((string) ($_GET['termino'] ?? ''));
 
-            // 2. Definir el ID de grupo a usar para el filtro
-            if (in_array(1, $usuarioRoles)) {
-                $id_grupo_a_filtrar = 'ALL'; // Admin sin filtro
-            } else if ($id_grupo_jwt) {
-                $id_grupo_a_filtrar = $id_grupo_jwt; // Filtro por grupo del token
-            } else {
-                // No es admin y no tiene grupo asociado
+            // 2. Siempre se filtra por el grupo del token (el rol 1 queda en "SIN DOCUMENTOS")
+            $id_grupo_a_filtrar = intval($id_grupo_jwt);
+            if ($id_grupo_a_filtrar <= 0) {
                 $this->sendErrorResponse(403, 'Acceso denegado. Usuario no asociado a un grupo válido.');
-                return; // Añadir return después de sendErrorResponse/sendSuccessResponse es buena práctica
+                return;
             }
 
             if ($nombre_tipoDoc !== '' && !$this->ExpedientesModel->existeTipoDocParaGrupo($id_grupo_a_filtrar, $nombre_tipoDoc)) {
@@ -72,7 +67,8 @@ class ExpedientesController extends ApiController
     public function editar(int $idExpediente)
     {
         try {
-            // ROL REQUERIDO: [1] Admin, [2] Ejecutor (Escritura)
+            // Endpoint en desuso: solo rol 1, y como el rol 1 está en el grupo "SIN DOCUMENTOS",
+            // el filtro por grupo de abajo impide editar cualquier expediente real.
             $userData = $this->checkApiAccess([1]); // temporal, hasta remover el endpoint
 
             $input = json_decode(file_get_contents('php://input'), true);
@@ -91,18 +87,11 @@ class ExpedientesController extends ApiController
                 return;
             }
 
-            // Lógica de validación de propiedad (Autorización Fina)
+            // Autorización por grupo: "no existe" y "no es de tu grupo" responden igual
             $registro = $this->ExpedientesModel->getExpedienteById($idExpediente);
-            $usuario_id_grupo = $userData['id_grupo'];
-
-            if (!$registro) {
+            if (!$this->expedienteDelGrupo($registro, $userData)) {
                 $this->sendErrorResponse(404, "Expediente no encontrado.");
                 return;
-            }
-
-            // Verificar si el usuario NO es Admin Y el documento NO pertenece a su grupo
-            if (!in_array(1, $userData['roles']) && intval($registro['id_grupo'] ?? -1) !== intval($usuario_id_grupo)) {
-                $this->sendErrorResponse(403, "No tienes permiso para editar este expediente.");
             }
 
             // Actualizar (asume que esta función existe en ExpedientesModel)
@@ -125,12 +114,12 @@ class ExpedientesController extends ApiController
     public function eliminar(int $idExpediente)
     {
         try {
-            // ROL REQUERIDO: [1] Admin
+            // Endpoint en desuso: solo rol 1, y con el filtro por grupo no puede borrar contenido real.
             $userData = $this->checkApiAccess([1]); // temporal, hasta remover el endpoint
 
-            // 1. Verificar existencia
+            // 1. Verificar existencia y grupo (misma respuesta para ambos casos)
             $registro = $this->ExpedientesModel->getExpedienteById($idExpediente);
-            if (!$registro) {
+            if (!$this->expedienteDelGrupo($registro, $userData)) {
                 $this->sendErrorResponse(404, "Expediente no encontrado.");
                 return;
             }
@@ -158,21 +147,19 @@ class ExpedientesController extends ApiController
             $userData = $this->checkApiAccess();
 
             // 1. Ahora solo se requiere el id_expediente
-            if (!isset($_GET['id_expediente']) || empty($_GET['id_expediente'])) {
+            $id_expediente = intval($_GET['id_expediente'] ?? 0);
+            if ($id_expediente <= 0) {
                 $this->sendErrorResponse(400, 'Error: Parámetro "id_expediente" faltante.');
+                return;
             }
-            $id_expediente = intval($_GET['id_expediente']);
             $id_user = $userData['id'];
 
-            // 2. Buscar el expediente en la BD (esto trae la ruta REAL, no la del input)
+            // 2 y 3. Buscar el expediente (la ruta REAL sale de la BD) y validar el grupo (IDOR).
+            //        "No existe" y "no es de tu grupo" responden igual, para no revelar qué id existen.
             $registro = $this->ExpedientesModel->getExpedienteApiPorId($id_expediente);
-            if (!$registro) {
+            if (!$this->expedienteDelGrupo($registro, $userData)) {
                 $this->sendErrorResponse(404, 'Expediente no encontrado.');
-            }
-
-            // 3. AUTORIZACIÓN POR GRUPO (IDOR)
-            if (!in_array(1, $userData['roles']) && intval($registro['id_grupo'] ?? -1) !== intval($userData['id_grupo'])) {
-                $this->sendErrorResponse(403, 'No tienes permiso para acceder a este documento.');
+                return;
             }
 
             // 4. La ruta viene de la BASE DE DATOS, no del cliente.
@@ -180,6 +167,7 @@ class ExpedientesController extends ApiController
             $archivo_relativo = trim((string) ($registro['ruta_original'] ?? ''));
             if ($archivo_relativo === '') {
                 $this->sendErrorResponse(404, 'El expediente no tiene un archivo asociado.');
+                return;
             }
 
             // 5. PATH TRAVERSAL (defensa en profundidad): aunque la ruta ya viene de la BD,
@@ -193,6 +181,7 @@ class ExpedientesController extends ApiController
                 || !is_file($ruta_archivo_real)
             ) {
                 $this->sendErrorResponse(404, 'El documento no existe en el servidor.');
+                return;
             }
 
             // 6. Logging
@@ -281,8 +270,8 @@ class ExpedientesController extends ApiController
         }
 
         // --- VALIDACIÓN DE GRUPO (API): el tipo de doc debe pertenecer al grupo del usuario ---
-        $id_grupo_a_filtrar = in_array(1, $userData['roles']) ? 'ALL' : (string) intval($userData['id_grupo']);
-        if (!$this->ExpedientesModel->tipoDocPerteneceAGrupo($id_grupo_a_filtrar, $id_tipoDoc)) {
+        $id_grupo_a_filtrar = (string) intval($userData['id_grupo'] ?? 0);
+        if ($id_grupo_a_filtrar === '0' || !$this->ExpedientesModel->tipoDocPerteneceAGrupo($id_grupo_a_filtrar, $id_tipoDoc)) {
             $this->sendErrorResponse(403, "No tienes permiso para subir documentos de este tipo.");
             return;
         }
@@ -370,5 +359,18 @@ class ExpedientesController extends ApiController
             }
             $this->sendErrorResponse(500, "Error interno al registrar el expediente en la base de datos.");
         }
+    }
+
+    /**
+     * true solo si el expediente existe y pertenece al grupo del token.
+     * Sin excepciones por rol: el rol 1 está en "SIN DOCUMENTOS" y no coincide con ningún expediente.
+     */
+    private function expedienteDelGrupo($registro, array $userData): bool
+    {
+        $idGrupoUsuario = intval($userData['id_grupo'] ?? 0);
+        if (empty($registro) || $idGrupoUsuario <= 0) {
+            return false;
+        }
+        return intval($registro['id_grupo'] ?? -1) === $idGrupoUsuario;
     }
 }

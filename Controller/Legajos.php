@@ -2356,10 +2356,6 @@ class Legajos extends Controllers
      */
     private function checkLegajoGroupPermission(string $accion)
     {
-        if (intval($_SESSION['id_rol'] ?? 0) === 1) {
-            return; // Administrador del sistema tiene acceso a todo
-        }
-
         try {
             if (!class_exists('SeguridadLegajosModel')) {
                 require_once 'Models/SeguridadLegajosModel.php';
@@ -2384,11 +2380,6 @@ class Legajos extends Controllers
 
     private function rolActualTienePermisoLegajo(string $accion): bool
     {
-        $idRol = intval($_SESSION['id_rol'] ?? 0);
-        if ($idRol === 1) {
-            return true;
-        }
-
         try {
             if (!class_exists('SeguridadLegajosModel')) {
                 require_once 'Models/SeguridadLegajosModel.php';
@@ -2403,9 +2394,6 @@ class Legajos extends Controllers
     private function puedeAccederPdfLegajo(): bool
     {
         $idRol = intval($_SESSION['id_rol'] ?? 0);
-        if ($idRol === 1) {
-            return true;
-        }
 
         try {
             if (!class_exists('SeguridadLegajosModel')) {
@@ -2446,9 +2434,6 @@ class Legajos extends Controllers
     private function obtenerTiposLegajoPermitidosRolActual(): array
     {
         $idRol = intval($_SESSION['id_rol'] ?? 0);
-        if ($idRol === 1) {
-            return [];
-        }
 
         try {
             if (!class_exists('SeguridadLegajosModel')) {
@@ -2465,7 +2450,7 @@ class Legajos extends Controllers
 
     private function rolActualTieneFiltroTiposLegajo(): bool
     {
-        return intval($_SESSION['id_rol'] ?? 0) > 2;
+        return true;   // fase B: todos los roles filtran por sus tipos de legajo explícitos
     }
 
     private function asegurarAccesoLegajo(int $idLegajo, string $redirect = 'legajos/buscar_legajos'): void
@@ -2477,23 +2462,30 @@ class Legajos extends Controllers
         if ($this->usuarioDebeVerSoloLegajosPropios()) {
             $idUsuario = intval($_SESSION['id'] ?? 0);
             if ($idUsuario <= 0 || !$this->model->usuarioEsPropietarioLegajo($idLegajo, $idUsuario)) {
-                if (function_exists('setAlert')) {
-                    setAlert('warning', 'Tu rol solo puede visualizar legajos creados por tu propio usuario.');
-                }
-                header('Location: ' . base_url() . $redirect);
-                exit();
+                $this->registrarAccesoDenegado("Acceso denegado al legajo id={$idLegajo} (no es propietario)");
+                $this->rechazarAccesoLegajo($redirect);
             }
         }
 
         $legajo = $this->model->selectLegajoPorId($idLegajo);
-        $tiposPermitidos = $this->obtenerTiposLegajoPermitidosRolActual();
-        if ($this->rolActualTieneFiltroTiposLegajo() && !in_array(intval($legajo['id_tipo_legajo'] ?? 0), $tiposPermitidos, true)) {
-            if (function_exists('setAlert')) {
-                setAlert('warning', 'Tu rol no tiene acceso a este tipo de legajo.');
-            }
-            header('Location: ' . base_url() . $redirect);
-            exit();
+        if (empty($legajo)) {
+            $this->rechazarAccesoLegajo($redirect);
         }
+
+        $tiposPermitidos = $this->obtenerTiposLegajoPermitidosRolActual();
+        if (!in_array(intval($legajo['id_tipo_legajo'] ?? 0), $tiposPermitidos, true)) {
+            $this->registrarAccesoDenegado("Acceso denegado al legajo id={$idLegajo} (tipo no permitido)");
+            $this->rechazarAccesoLegajo($redirect);
+        }
+    }
+
+    private function rechazarAccesoLegajo(string $redirect): void
+    {
+        if (function_exists('setAlert')) {
+            setAlert('warning', 'Legajo no encontrado o sin permisos de acceso.');
+        }
+        header('Location: ' . base_url() . $redirect);
+        exit();
     }
 
     private function puedeAccederLegajoSinRedireccion(int $idLegajo): bool
@@ -3110,7 +3102,10 @@ class Legajos extends Controllers
             exit();
         }
 
-        if (!isset($_POST['token']) || !isset($_SESSION['csrf_token']) || $_SESSION['csrf_token'] !== $_POST['token']) {
+        if (
+            !isset($_POST['token'], $_SESSION['csrf_token'])
+            || !hash_equals((string) $_SESSION['csrf_token'], (string) $_POST['token'])
+        ) {
             header('Location: ' . base_url() . 'legajos/lotes_legajos?error=csrf');
             exit();
         }
@@ -3135,12 +3130,12 @@ class Legajos extends Controllers
             $this->checkLegajoGroupPermission('armar_legajo');
 
             $procesados = 0;
-            $sinAcceso = 0;
             $sinDocumentos = 0;
             $errores = 0;
+            $idsSinAcceso = [];
             foreach ($idsLegajo as $idLegajo) {
                 if (!$this->puedeAccederLegajoSinRedireccion($idLegajo)) {
-                    $sinAcceso++;
+                    $idsSinAcceso[] = $idLegajo;
                     continue;
                 }
 
@@ -3155,6 +3150,9 @@ class Legajos extends Controllers
                     }
                 }
             }
+
+            $this->registrarLegajosSinAccesoLote('Rearmado por lotes', $idsSinAcceso);
+            $sinAcceso = count($idsSinAcceso);
 
             if (function_exists('setAlert')) {
                 $mensajes = [];
@@ -3184,6 +3182,7 @@ class Legajos extends Controllers
 
         if ($accion === 'descargar') {
             if (!$this->puedeAccederPdfLegajo()) {
+                $this->registrarAccesoDenegado('Acceso denegado a descarga por lotes (sin permiso de PDF)');
                 if (function_exists('setAlert')) {
                     setAlert('warning', 'Tu rol no tiene permisos para descargar PDFs de legajos.');
                 }
@@ -3222,8 +3221,10 @@ class Legajos extends Controllers
 
             $agregados = 0;
             $omitidos = [];
+            $idsSinAcceso = [];
             foreach ($idsLegajo as $idLegajo) {
                 if (!$this->puedeAccederLegajoSinRedireccion($idLegajo)) {
+                    $idsSinAcceso[] = $idLegajo;
                     $omitidos[] = 'Legajo #' . $idLegajo . ': sin acceso.';
                     continue;
                 }
@@ -3243,6 +3244,8 @@ class Legajos extends Controllers
                 $zip->addFile($archivo['ruta_absoluta'], $nombreZip);
                 $agregados++;
             }
+
+            $this->registrarLegajosSinAccesoLote('Descarga por lotes', $idsSinAcceso);
 
             if (!empty($omitidos)) {
                 $zip->addFromString('resumen_descarga.txt', implode(PHP_EOL, $omitidos) . PHP_EOL);
@@ -3272,6 +3275,17 @@ class Legajos extends Controllers
         }
         header('Location: ' . $redirect);
         exit();
+    }
+
+    private function registrarLegajosSinAccesoLote(string $operacion, array $idsSinAcceso): void
+    {
+        if (empty($idsSinAcceso)) {
+            return;
+        }
+        $total = count($idsSinAcceso);
+        $lista = implode(',', array_slice($idsSinAcceso, 0, 30));
+        $sufijo = $total > 30 ? ' (+' . ($total - 30) . ' más)' : '';
+        $this->registrarAccesoDenegado("{$operacion}: sin acceso a {$total} legajo(s) id={$lista}{$sufijo}");
     }
 
     public function verificar_legajo($idLegajo = 0)
@@ -4372,6 +4386,7 @@ class Legajos extends Controllers
             exit();
         }
         if (!$this->puedeAccederPdfLegajo()) {
+            $this->registrarAccesoDenegado('Acceso denegado al PDF de legajo (sin permiso de PDF)');
             if (function_exists('setAlert')) {
                 setAlert('warning', 'Tu rol no tiene permisos para abrir el PDF del legajo.');
             }
@@ -4404,6 +4419,7 @@ class Legajos extends Controllers
             exit();
         }
         if (!$this->puedeAccederPdfLegajo()) {
+            $this->registrarAccesoDenegado('Acceso denegado al PDF de legajo (sin permiso de PDF)');
             if (function_exists('setAlert')) {
                 setAlert('warning', 'Tu rol no tiene permisos para abrir el PDF del legajo.');
             }
